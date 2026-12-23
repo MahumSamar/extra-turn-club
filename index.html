@@ -41,6 +41,7 @@ ul{list-style:none}
 .pin{position:sticky;top:0;height:100vh;height:100lvh;overflow:hidden;background:var(--pink)}
 #gl{position:absolute;inset:0;width:100%;height:100%;display:block}
 .say{position:absolute;z-index:2;visibility:hidden;transition:visibility 0s .4s}
+.pin.held{position:fixed;left:0;right:0;z-index:6;will-change:transform}
 .say span{display:block;overflow:hidden;padding:.06em 0 .1em;margin-bottom:-.16em}
 .say b{display:block;font-weight:400;transform:translateY(130%);transition:transform .4s cubic-bezier(.6,0,.8,.3)}
 .say.on{visibility:visible;transition-delay:0s}
@@ -248,7 +249,7 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),smooth=(a,b,v)=>{v=clamp((v-a)/(b
 /* ---------- layout ---------- */
 const stage=$('start'),pin=stage.firstElementChild,cv=$('gl'),top=$('top'),shop=$('shop');
 let W=0,H=0,mob=false,need=true,vw=0,vh=0,tw=0,th=0,kT=1;
-function layout(){W=root.clientWidth;H=pin.clientHeight||innerHeight;mob=W/H<1;const nar=W<900||mob;
+function layout(){const w0=root.clientWidth,h0=pin.clientHeight||innerHeight;if(w0===W&&h0===H)return;W=w0;H=h0;mob=W/H<1;const nar=W<900||mob;
   root.classList.toggle('m',mob);root.classList.toggle('n',nar);root.classList.toggle('t',nar&&W>=600);
   root.style.setProperty('--u',Math.min(W/1440,H/900)+'px');
   root.style.setProperty('--w',Math.min(W/1440,H/900)+'px');
@@ -311,47 +312,62 @@ function draw(f){if(!gl||!haveTex)return;const r=rect(f),M=at(MW,f)*r[2],cx=r[0]
   gl.uniform1f(U.a,(1-smooth(88,101,f))*intro);gl.uniform1f(U.b,smooth(150,156,f));gl.uniform1f(U.e,r[1]>2?1:0);gl.uniform1f(U.f,f>=89.5?2:f>40?1:0);gl.uniform1f(U.y,.006+(mob&&f<156?.12*smooth(84,96,f):0));/* phones: the wall continues from below the ceiling lights */
   gl.drawArrays(gl.TRIANGLE_STRIP,0,4);}
 
-/* ---------- every frame of the clip kept ready, so the scroll can run both ways ---------- */
-const CW=1600,CH=900,KEEP=40,blobs=new Array(NF),bmp=new Map(),pend=new Set();let shown=-1,wantF=0,dir=1;
-const mkv=()=>{const v=document.createElement('video');v.crossOrigin='anonymous';v.muted=true;v.playsInline=true;v.preload='auto';v.src=VIDEO;return v;};
-const vid=mkv(),live=mkv();let liveBusy=false;
-const cap=document.createElement('canvas');cap.width=CW;cap.height=CH;const cx=cap.getContext('2d');
+/* ---------- every frame of the clip kept ready as a picture, so any scroll speed works both ways ----------
+   One packed file per size, sent coarse to fine: every 16th frame first, then the ones between. If it can't load, the video itself is cached instead. */
+const SMALL=innerWidth<900||innerWidth<innerHeight,PACK=SMALL?'assets/walk-1120.bin':'assets/walk-1600.bin',KEEP=SMALL?30:40,blobs=new Array(NF),bmp=new Map(),pend=new Set();let shown=-1,wantF=0,dir=1;
 const poster=new Image();poster.onload=()=>{if(shown<0&&!haveTex){upload(poster,-2);need=true;}};poster.src=POSTER;
-function store(i,src){if(blobs[i])return Promise.resolve();cx.drawImage(src||vid,0,0,CW,CH);
-  if(Math.abs(i-wantF)<4&&!bmp.has(i))createImageBitmap(cap).then(b=>{bmp.set(i,b);need=true;});
-  return new Promise(r=>cap.toBlob(b=>{if(b&&!blobs[i])blobs[i]=b;need=true;r();},'image/jpeg',.9));}
-const seek=t=>new Promise(r=>{vid.addEventListener('seeked',()=>r(),{once:true});vid.currentTime=t;});
-async function cache(){
-  try{await new Promise((r,j)=>{if(vid.readyState>=2)r();else{vid.addEventListener('loadeddata',r,{once:true});vid.addEventListener('error',j,{once:true});}});}catch(e){return;}
-  if('requestVideoFrameCallback' in vid&&typeof VideoFrame==='function'&&!document.hidden){
-    await new Promise(res=>{const on=()=>{try{const fr=new VideoFrame(vid),i=Math.round(fr.timestamp/1e6*FPS);if(i>=0&&i<NF)store(i,fr);fr.close();}catch(e){}
-      if(!vid.ended&&vid.currentTime<vid.duration-.02)vid.requestVideoFrameCallback(on);else res();};
-      vid.requestVideoFrameCallback(on);vid.addEventListener('ended',res,{once:true});document.addEventListener('visibilitychange',()=>{if(document.hidden)res();},{once:true});vid.play().catch(res);});vid.pause();}
-  for(;;){let best=-1,bd=1e9;for(let i=0;i<NF;i++)if(!blobs[i]){const d=Math.abs(i-wantF);if(d<bd){bd=d;best=i;}}if(best<0)break;
-    await seek(Math.min((best+.5)/FPS,vid.duration-.01));await store(best);}
+const order=[];for(const s of [16,8,4,2,1]){const add=i=>{if((i%s===0||i===NF-1)&&!order.includes(i))order.push(i);};add(0);add(NF-1);for(let i=0;i<NF;i++)add(i);}
+async function unpack(){const res=await fetch(PACK);if(!res.ok||!res.body)throw new Error('pack');const rd=res.body.getReader(),HL=4+4*NF;let head=new Uint8Array(0),buf=null,got=0,k=0,at=0,len;
+  const take=c=>{buf.set(c,got);got+=c.length;while(k<NF&&at+len[k]<=got){blobs[order[k]]=new Blob([buf.subarray(at,at+len[k])],{type:'image/webp'});at+=len[k++];need=true;}};
+  for(;;){const{done,value}=await rd.read();if(done)break;if(buf){take(value);continue;}
+    const j=new Uint8Array(head.length+value.length);j.set(head);j.set(value,head.length);head=j;if(head.length<HL)continue;
+    const v=new DataView(head.buffer);if(v.getUint32(0,true)!==NF)throw new Error('pack');len=Array.from({length:NF},(_,i)=>v.getUint32(4+4*i,true));buf=new Uint8Array(len.reduce((p,c)=>p+c,0));take(head.subarray(HL));}
+  if(k<NF)throw new Error('pack');root.dataset.cached='1';}
+async function fromVideo(){const v=document.createElement('video');v.crossOrigin='anonymous';v.muted=true;v.playsInline=true;v.preload='auto';v.src=VIDEO;
+  const c=document.createElement('canvas'),x=c.getContext('2d');c.width=SMALL?1120:1600;c.height=c.width*9/16;
+  try{await new Promise((r,j)=>{v.addEventListener('loadeddata',r,{once:true});v.addEventListener('error',j,{once:true});});}catch(e){return;}
+  for(const i of order){if(blobs[i])continue;await new Promise(r=>{v.addEventListener('seeked',r,{once:true});v.currentTime=Math.min((i+.5)/FPS,v.duration-.01);});x.drawImage(v,0,0,c.width,c.height);blobs[i]=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));need=true;}
   root.dataset.cached='1';}
-cache();
-function liveShow(i){if(liveBusy||live.readyState<1)return;liveBusy=true;
-  live.addEventListener('seeked',()=>{liveBusy=false;if(!bmp.has(i)&&Math.abs(i-wantF)<4){upload(live,-3);shown=i;need=true;}},{once:true});live.currentTime=Math.min((i+.5)/FPS,(live.duration||10)-.01);}
-function decode(i){if(i<0||i>=NF||bmp.has(i)||pend.has(i)||!blobs[i])return;pend.add(i);
-  createImageBitmap(blobs[i],{premultiplyAlpha:'none',colorSpaceConversion:'none'}).then(b=>{pend.delete(i);bmp.set(i,b);need=true;},()=>pend.delete(i));}
-function fetchAhead(c){for(let o=0;o<=20&&pend.size<6;o++)decode(c+o*dir);for(let o=1;o<=6&&pend.size<6;o++)decode(c-o*dir);
-  if(bmp.size>KEEP){const far=[...bmp.keys()].sort((a,b)=>Math.abs(b-c)-Math.abs(a-c));while(bmp.size>KEEP){const k=far.shift(),b=bmp.get(k);b.close();bmp.delete(k);}}}
-function show(f){const i=clamp(Math.round(f),0,NF-1);fetchAhead(i);
-  if(bmp.has(i)){if(texFrame!==i)upload(bmp.get(i),i);shown=i;return;}
-  need=true;if(texFrame>=0&&Math.abs(texFrame-i)<=6)return;
-  for(let o=1;o<4;o++)for(const n of [i-o,i+o])if(bmp.has(n)){if(texFrame!==n)upload(bmp.get(n),n);shown=n;return;}
-  if(!blobs[i])liveShow(i);}
+unpack().catch(fromVideo);
+/* nearest frame that has arrived */
+const near=i=>{i=clamp(i,0,NF-1);for(let o=0;o<NF;o++){if(blobs[i-dir*o])return i-dir*o;if(blobs[i+dir*o])return i+dir*o;}return -1;};
+function decode(i){if(i<0||bmp.has(i)||pend.has(i))return;pend.add(i);
+  createImageBitmap(blobs[i]).then(b=>{pend.delete(i);bmp.set(i,b);need=true;},()=>pend.delete(i));}
+/* decode where the scroll will be over the next refreshes. Fast scrolls use every 2nd or 4th frame, always the same ones, so no work is wasted */
+function fetchAhead(c){const st=Math.abs(vel)/60,g=st<1.4?1:st<2.8?2:4,end=target(),lim=dir>0?Math.max(end,c+6):Math.min(end,c-6);
+  let p=dir>0?Math.ceil(c/g)*g:Math.floor(c/g)*g;for(let k=0;k<16&&pend.size<8;k++,p+=dir*g){if((p-lim)*dir>g)break;decode(near(p));}
+  if(pend.size<8)decode(near(Math.round(end)));
+  if(st<1.4)for(let k=1;k<=6&&pend.size<8;k++){decode(near(Math.round(c)-dir*k));decode(near(Math.round(c)+dir*k));}
+  if(bmp.size>KEEP){const far=[...bmp.keys()].filter(k=>k!==texFrame).sort((a,b)=>Math.abs(b-c)-Math.abs(a-c));while(bmp.size>KEEP&&far.length){const k=far.shift();bmp.get(k).close();bmp.delete(k);}}}
+/* always the closest ready frame, never one that would step back against the scroll */
+function show(f){const i=near(Math.round(f));if(i<0){need=true;return;}fetchAhead(f);let best=-1,bd=1e9;
+  for(const j of bmp.keys()){if(texFrame>=0&&(j-texFrame)*(i-texFrame)<0)continue;const d=Math.abs(j-i);if(d<bd&&(texFrame<0||d<Math.abs(texFrame-i))){bd=d;best=j;}}
+  if(best>=0&&best!==texFrame)upload(bmp.get(best),best);if(texFrame>=0)shown=texFrame;if(texFrame!==i||blobs[Math.round(f)]===undefined)need=true;}
 
 /* ---------- one clock: scroll -> smoothed frame -> everything on the stage ---------- */
 let cur=0,vel=0,last=performance.now();
 const says=[['f1',102,133],['f2',152,179],['f3',186,999]].map(([i,a,b])=>[$(i),a,b]);
 const target=()=>clamp(scrollY/(H/900)/PXF,0,NF-1);
+/* the scene always plays to its end: when a fast swipe is already past it, the stage stays in front until she has pointed, then slides up to where the page is */
+let held=false,off=0,offV=0,doneAt=0,skip=true;
+const natural=()=>-clamp(scrollY-LEN*H/900,0,H);
+function hold_(dt,now,d){const n=natural();
+  if(!held){if(d>1.5&&scrollY>LEN*H/900*.7&&n>-H*.5){held=true;off=0;offV=0;doneAt=0;pin.classList.add('held');}else return;}
+  const done=cur>NF-2.5||cur>target()-.5;if(!done){doneAt=0;}else if(!doneAt)doneAt=now;
+  const go=done&&(Math.abs(shown-near(Math.round(cur)))<3||now-doneAt>1500);
+  if(go){const e=n-off;offV+=(324*e-36*offV)*dt;off+=offV*dt;}
+  if(go&&Math.abs(n-off)<.6&&Math.abs(offV)<30){held=false;pin.classList.remove('held');pin.style.transform='';return;}
+  pin.style.transform=`translate3d(0,${off}px,0)`;}
+addEventListener('load',()=>skip=true);
+document.addEventListener('click',e=>{if(e.target.closest('a[href^="#"]')){skip=true;setTimeout(()=>skip=true,30);}});
 function state(f){says.forEach(([el,a,b])=>el.classList.toggle('on',f>=a&&f<b));
-  const past=shop.getBoundingClientRect().top<top.offsetHeight*.6;top.classList.toggle('solid',past);top.classList.toggle('dark',!past&&f>=(mob?148:145));}
-function tick(now){const dt=Math.min(.05,Math.max(0,(now-last)/1000));const lastT=last;last=now;
+  const past=(held?H+off:shop.getBoundingClientRect().top)<top.offsetHeight*.6;top.classList.toggle('solid',past);top.classList.toggle('dark',!past&&f>=(mob?148:145));}
+function tick(now){const dt=Math.min(.034,Math.max(0,(now-last)/1000));const lastT=last;last=now;
+  /* menu links and a reload land on their spot at once */
+  if(skip){skip=false;cur=target();vel=0;need=true;if(held){held=false;pin.classList.remove('held');pin.style.transform='';}}
   const t=target(),d=t-cur;if(Math.abs(d)>.01)dir=d>0?1:-1;
-  if(RM){cur=t;}else if(d||vel){const om=8,cap=FPS*2.4+Math.max(0,Math.abs(d)-60)*3;vel+=(om*om*d-2*om*vel)*dt;vel=clamp(vel,-cap,cap);cur=clamp(cur+vel*dt,0,NF-1);if(Math.abs(d)<.02&&Math.abs(vel)<.5){cur=t;vel=0;}need=true;}
+  if(RM){cur=t;}else if(d||vel){const om=13,cap=FPS*9;vel+=(om*om*d-2*om*vel)*dt;vel=clamp(vel,-cap,cap);const c0=cur;cur=clamp(cur+vel*dt,0,NF-1);if((t-c0)*(t-cur)<0||(Math.abs(d)<.02&&Math.abs(vel)<.5)){cur=t;vel=0;}need=true;}
+  if(!RM)hold_(dt,now,t-cur);
   if(fontsIn&&haveTex&&intro<1){intro=Math.min(1,intro+(now-lastT)/900);need=true;}
   if(need){need=false;wantF=cur;show(cur);}
   /* drawn on every refresh, also at rest: Chrome on Windows stalls for 0.3 s whenever an idle canvas wakes up. The title follows the frame on screen, never the raw scroll */
