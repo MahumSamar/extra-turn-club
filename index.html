@@ -352,7 +352,7 @@ const target=()=>clamp(scrollY/(H/900)/PXF,0,NF-1);
 let held=false,off=0,offV=0,doneAt=0,skip=true;
 const natural=()=>-clamp(scrollY-LEN*H/900,0,H);
 function hold_(dt,now,d){const n=natural();
-  if(!held){if(d>1.5&&scrollY>LEN*H/900*.7&&n>-H*.5){held=true;off=0;offV=0;doneAt=0;pin.classList.add('held');}else return;}
+  if(!held){if(d>1.5&&scrollY>LEN*H/900*.7){held=true;off=0;offV=0;doneAt=0;pin.classList.add('held');}else return;}
   const done=cur>NF-2.5||cur>target()-.5;if(!done){doneAt=0;}else if(!doneAt)doneAt=now;
   const go=done&&(Math.abs(shown-near(Math.round(cur)))<3||now-doneAt>1500);
   if(go){const e=n-off;offV+=(324*e-36*offV)*dt;off+=offV*dt;}
