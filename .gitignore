@@ -1,0 +1,6 @@
+# only the page itself is published
+/*
+!/.gitignore
+!/README.md
+!/index.html
+!/assets/
